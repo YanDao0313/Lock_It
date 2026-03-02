@@ -571,7 +571,7 @@ export default function LockScreen() {
       await captureAndRecord(result.success, newCount, result.method)
       if (result.success) {
         setUnlocked(true)
-        setTimeout(() => window.api.unlock(), 800)
+        setTimeout(() => window.api.unlock(), 200)
       } else {
         setError(t(language, 'lockscreen.error.wrongPassword'))
         setPin('')

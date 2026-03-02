@@ -82,7 +82,7 @@ interface UnlockRecord {
   timestamp: number
   success: boolean
   attemptCount: number
-  unlockMethod?: 'fixed' | 'totp'
+  unlockMethod?: 'fixed' | 'totp' | 'auto'
   photoData?: string
   photoPath?: string
   error?: string
@@ -227,12 +227,12 @@ interface API {
     timestamp: number
     success: boolean
     attemptCount: number
-    unlockMethod?: 'fixed' | 'totp'
+    unlockMethod?: 'fixed' | 'totp' | 'auto'
     photoData?: string
     error?: string
   }) => Promise<boolean>
   getUnlockRecords: () => Promise<UnlockRecord[]>
-  deleteUnlockRecord: (id: string) => Promise<boolean>
+  deleteUnlockRecord: (payload: { id: string; password: string }) => Promise<boolean>
   clearUnlockRecords: (password: string) => Promise<boolean>
 
   // 摄像头
@@ -243,6 +243,7 @@ interface API {
   // 设置页未保存拦截
   setSettingsDirty: (dirty: boolean) => Promise<boolean>
   onSettingsCloseAttempt: (callback: () => void) => void
+  onSettingsAuthReset: (callback: () => void) => void
   respondSettingsClose: (result: 'proceed' | 'cancel') => Promise<boolean>
   verifyQuitPassword: (payload: { requestId: string; password: string }) => Promise<boolean>
   cancelQuitPasswordAuth: (requestId: string) => Promise<boolean>

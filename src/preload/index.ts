@@ -105,7 +105,7 @@ export interface UnlockRecord {
   timestamp: number
   success: boolean
   attemptCount: number
-  unlockMethod?: 'fixed' | 'totp'
+  unlockMethod?: 'fixed' | 'totp' | 'auto'
   photoData?: string
   photoPath?: string
   error?: string
@@ -214,7 +214,7 @@ export interface API {
     timestamp: number
     success: boolean
     attemptCount: number
-    unlockMethod?: 'fixed' | 'totp'
+    unlockMethod?: 'fixed' | 'totp' | 'auto'
     photoData?: string
     error?: string
   }) => Promise<boolean>
@@ -223,7 +223,7 @@ export interface API {
   getUnlockRecords: () => Promise<UnlockRecord[]>
 
   // 删除解锁记录
-  deleteUnlockRecord: (id: string) => Promise<boolean>
+  deleteUnlockRecord: (payload: { id: string; password: string }) => Promise<boolean>
 
   // 清空所有解锁记录
   clearUnlockRecords: (password: string) => Promise<boolean>
@@ -242,6 +242,9 @@ export interface API {
 
   // 设置窗口关闭请求
   onSettingsCloseAttempt: (callback: () => void) => void
+
+  // 设置鉴权会话重置（窗口关闭后触发）
+  onSettingsAuthReset: (callback: () => void) => void
 
   // 设置窗口关闭结果
   respondSettingsClose: (result: 'proceed' | 'cancel') => Promise<boolean>
@@ -307,7 +310,8 @@ contextBridge.exposeInMainWorld('api', {
   getUnlockRecords: () => ipcRenderer.invoke('get-unlock-records'),
 
   // 删除解锁记录
-  deleteUnlockRecord: (id: string) => ipcRenderer.invoke('delete-unlock-record', id),
+  deleteUnlockRecord: (payload: { id: string; password: string }) =>
+    ipcRenderer.invoke('delete-unlock-record', payload),
 
   // 清空所有解锁记录
   clearUnlockRecords: (password: string) => ipcRenderer.invoke('clear-unlock-records', password),
@@ -327,6 +331,10 @@ contextBridge.exposeInMainWorld('api', {
   // 设置窗口关闭请求
   onSettingsCloseAttempt: (callback: () => void) => {
     ipcRenderer.on('settings-close-attempt', () => callback())
+  },
+
+  onSettingsAuthReset: (callback: () => void) => {
+    ipcRenderer.on('settings-auth-reset', () => callback())
   },
 
   // 设置窗口关闭结果

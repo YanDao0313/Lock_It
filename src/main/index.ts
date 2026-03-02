@@ -150,7 +150,7 @@ interface UnlockRecord {
   timestamp: number
   success: boolean
   attemptCount: number
-  unlockMethod?: 'fixed' | 'totp'
+  unlockMethod?: 'fixed' | 'totp' | 'auto'
   photoData?: string
   photoPath?: string
   error?: string
@@ -280,7 +280,8 @@ let totpModule: TOTPModule | null = null
 let checkInterval: NodeJS.Timeout | null = null
 let isLocked = false
 let isQuitting = false
-let autoLockEnabled = true // 解锁后设为false，停止自动锁屏
+let autoLockEnabled = true // 手动暂停自动锁屏时设为 false
+let skippedAutoLockSlotKey: string | null = null
 let settingsDirty = false
 let isHandlingMainClose = false
 let pendingSettingsCloseResolver: ((result: 'proceed' | 'cancel') => void) | null = null
@@ -290,6 +291,9 @@ let isHandlingQuitAttempt = false
 let pendingQuitAuthResolver: ((result: boolean) => void) | null = null
 let pendingQuitAuthRequestId: string | null = null
 let watchdogStarted = false
+let settingsAuthExpiresAt = 0
+
+const SETTINGS_AUTH_TTL_MS = 10 * 60 * 1000
 
 const uninstallAuthModeArg = '--request-uninstall-auth'
 const uninstallVerifyArgPrefix = '--verify-password-for-uninstall='
@@ -1263,6 +1267,8 @@ function createMainWindow(): BrowserWindow {
     void (async () => {
       const decision = await requestSettingsCloseDecision()
       if (decision === 'proceed') {
+        settingsAuthExpiresAt = 0
+        mainWindow?.webContents.send('settings-auth-reset')
         mainWindow?.hide()
       }
       isHandlingMainClose = false
@@ -1489,7 +1495,35 @@ function createPreviewWindow(): BrowserWindow {
   return previewWindow
 }
 
-function closeLockWindow(): void {
+function saveSystemUnlockRecord(unlockMethod: 'auto'): void {
+  try {
+    const records = (store.get('unlockRecords') as UnlockRecord[]) || []
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 10)}`
+
+    const newRecord: UnlockRecord = {
+      id,
+      timestamp: Date.now(),
+      success: true,
+      attemptCount: 0,
+      unlockMethod
+    }
+
+    records.unshift(newRecord)
+    if (records.length > 100) {
+      records.length = 100
+    }
+    store.set('unlockRecords', records)
+  } catch (e) {
+    console.error('Failed to save system unlock record:', e)
+  }
+}
+
+type CloseLockWindowOptions = {
+  pauseAutoLockInCurrentSlot?: boolean
+  recordAutoUnlock?: boolean
+}
+
+function closeLockWindow(options?: CloseLockWindowOptions): void {
   // 注销阻止的快捷键
   unregisterBlockingShortcuts()
 
@@ -1499,7 +1533,16 @@ function closeLockWindow(): void {
     lockWindow = null
   }
   isLocked = false
-  autoLockEnabled = false // 解锁后停止自动锁屏
+
+  if (options?.pauseAutoLockInCurrentSlot) {
+    const lockState = getCurrentLockSlotState()
+    skippedAutoLockSlotKey = lockState.inLockTime ? lockState.slotKey || null : null
+  }
+
+  if (options?.recordAutoUnlock) {
+    saveSystemUnlockRecord('auto')
+  }
+
   updateTrayMenu()
 }
 
@@ -1533,6 +1576,7 @@ function createTray(): void {
 function updateTrayMenu(): void {
   if (!tray) return
   const trayI18n = getTrayI18n()
+  const autoLockPaused = !autoLockEnabled || !!skippedAutoLockSlotKey
   tray.setToolTip(trayI18n.tooltip)
 
   const contextMenu = Menu.buildFromTemplate([
@@ -1554,7 +1598,7 @@ function updateTrayMenu(): void {
       enabled: false
     },
     {
-      label: autoLockEnabled ? trayI18n.autoEnabled : trayI18n.autoPaused,
+      label: autoLockPaused ? trayI18n.autoPaused : trayI18n.autoEnabled,
       enabled: false
     },
     { type: 'separator' },
@@ -1570,12 +1614,13 @@ function updateTrayMenu(): void {
             }
           }
         ]),
-    ...(!isLocked && !autoLockEnabled
+    ...(!isLocked && autoLockPaused
       ? [
           {
             label: trayI18n.resumeAutoLock,
             click: () => {
               autoLockEnabled = true
+              skippedAutoLockSlotKey = null
               updateTrayMenu()
               checkSchedule() // 立即检查一次
             }
@@ -1611,8 +1656,12 @@ function updateTrayMenu(): void {
 // ============================================================================
 // 锁屏逻辑
 // ============================================================================
-function isInLockTime(): boolean {
-  const now = new Date()
+type CurrentLockSlotState = {
+  inLockTime: boolean
+  slotKey?: string
+}
+
+function getCurrentLockSlotState(now: Date = new Date()): CurrentLockSlotState {
   const dayNames = [
     'sunday',
     'monday',
@@ -1627,30 +1676,73 @@ function isInLockTime(): boolean {
   const todaySchedule = schedule[todayKey]
 
   if (!todaySchedule?.enabled || todaySchedule.slots.length === 0) {
-    return false
+    return { inLockTime: false }
   }
 
   const currentTime = format(now, 'HH:mm')
+  const toMinutes = (timeText: string): number => {
+    const [hourText, minuteText] = timeText.split(':')
+    const hour = Number(hourText)
+    const minute = Number(minuteText)
+    if (Number.isNaN(hour) || Number.isNaN(minute)) return -1
+    return hour * 60 + minute
+  }
+  const currentMinutes = toMinutes(currentTime)
 
-  return todaySchedule.slots.some((slot) => {
-    return currentTime >= slot.start && currentTime <= slot.end
+  const slotIndex = todaySchedule.slots.findIndex((slot) => {
+    const startMinutes = toMinutes(slot.start)
+    const endMinutes = toMinutes(slot.end)
+    if (startMinutes < 0 || endMinutes < 0) return false
+    return currentMinutes >= startMinutes && currentMinutes < endMinutes
   })
+
+  if (slotIndex === -1) {
+    return { inLockTime: false }
+  }
+
+  const slot = todaySchedule.slots[slotIndex]
+  return {
+    inLockTime: true,
+    slotKey: `${todayKey}-${slot.start}-${slot.end}-${slotIndex}`
+  }
+}
+
+function grantSettingsAuthSession(): void {
+  settingsAuthExpiresAt = Date.now() + SETTINGS_AUTH_TTL_MS
+}
+
+function hasValidSettingsAuthSession(): boolean {
+  return Date.now() <= settingsAuthExpiresAt
 }
 
 function checkSchedule(): void {
+  const lockState = getCurrentLockSlotState()
+
+  if (!lockState.inLockTime) {
+    skippedAutoLockSlotKey = null
+
+    if (isLocked) {
+      console.log('Lock time ended. Auto unlocking...')
+      closeLockWindow({ recordAutoUnlock: true })
+    }
+    return
+  }
+
   if (isLocked || !autoLockEnabled) return
 
-  if (isInLockTime()) {
-    console.log('Lock time! Creating lock window...')
-    isLocked = true
-    createLockWindow()
-    updateTrayMenu()
+  if (skippedAutoLockSlotKey && lockState.slotKey === skippedAutoLockSlotKey) {
+    return
   }
+
+  console.log('Lock time! Creating lock window...')
+  isLocked = true
+  createLockWindow()
+  updateTrayMenu()
 }
 
 function startScheduleChecker(): void {
   if (checkInterval) clearInterval(checkInterval)
-  checkInterval = setInterval(checkSchedule, 30000) // 每30秒检查一次
+  checkInterval = setInterval(checkSchedule, 1000) // 每1秒检查一次，提升锁定/解锁响应
   checkSchedule() // 立即检查一次
 }
 
@@ -1831,8 +1923,15 @@ function setupIpcHandlers(): void {
 
   // 保存配置
   ipcMain.handle('set-config', (_, config: Partial<AppConfig>) => {
+    if (store.get('hasCompletedSetup') && !hasValidSettingsAuthSession()) {
+      return false
+    }
+
     if (config.password) store.set('password', normalizePasswordConfig(config.password))
-    if (config.schedule) store.set('schedule', config.schedule)
+    if (config.schedule) {
+      store.set('schedule', config.schedule)
+      checkSchedule()
+    }
     if (config.style) {
       const currentStyle = normalizeStyle(store.get('style') as Partial<StyleConfig>)
       const mergedStyle = normalizeStyle({
@@ -1979,7 +2078,7 @@ function setupIpcHandlers(): void {
   ipcMain.handle('verify-password', async (_, password: string): Promise<boolean> => {
     const result = verifyPasswordAgainstConfig(password)
     if (result.success) {
-      closeLockWindow()
+      closeLockWindow({ pauseAutoLockInCurrentSlot: true })
     }
     return result.success
   })
@@ -1996,6 +2095,9 @@ function setupIpcHandlers(): void {
   // 设置页二次确认密码（不触发解锁逻辑）
   ipcMain.handle('verify-settings-password', async (_, password: string): Promise<boolean> => {
     const result = verifyPasswordAgainstConfig(password)
+    if (result.success) {
+      grantSettingsAuthSession()
+    }
     return result.success
   })
 
@@ -2035,7 +2137,7 @@ function setupIpcHandlers(): void {
 
   // 解锁信号（从锁屏页面发送）
   ipcMain.handle('unlock', () => {
-    closeLockWindow()
+    closeLockWindow({ pauseAutoLockInCurrentSlot: true })
     updateTrayMenu()
     return true
   })
@@ -2142,8 +2244,18 @@ function setupIpcHandlers(): void {
   })
 
   // 删除解锁记录
-  ipcMain.handle('delete-unlock-record', async (_, id: string) => {
+  ipcMain.handle('delete-unlock-record', async (_, payload: { id: string; password: string }) => {
     try {
+      const verifyResult = verifyPasswordAgainstConfig(payload?.password || '')
+      if (!verifyResult.success) {
+        return false
+      }
+
+      const id = payload?.id
+      if (!id) {
+        return false
+      }
+
       const fs = await import('fs')
 
       const records = (store.get('unlockRecords') as UnlockRecord[]) || []

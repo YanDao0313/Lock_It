@@ -142,7 +142,7 @@ interface UnlockRecord {
   timestamp: number
   success: boolean
   attemptCount: number
-  unlockMethod?: 'fixed' | 'totp'
+  unlockMethod?: 'fixed' | 'totp' | 'auto'
   photoData?: string
   photoPath?: string
   error?: string
@@ -1799,6 +1799,11 @@ function PhotosSection({ language }: { language: AppLanguage }) {
   const [clearPassword, setClearPassword] = useState('')
   const [clearAuthError, setClearAuthError] = useState('')
   const [isVerifyingClearPassword, setIsVerifyingClearPassword] = useState(false)
+  const [showDeleteAuthModal, setShowDeleteAuthModal] = useState(false)
+  const [targetDeleteRecordId, setTargetDeleteRecordId] = useState<string | null>(null)
+  const [deletePassword, setDeletePassword] = useState('')
+  const [deleteAuthError, setDeleteAuthError] = useState('')
+  const [isVerifyingDeletePassword, setIsVerifyingDeletePassword] = useState(false)
 
   const loadRecords = useCallback(async () => {
     setLoading(true)
@@ -1847,11 +1852,53 @@ function PhotosSection({ language }: { language: AppLanguage }) {
     }
   }
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = (id: string) => {
+    setTargetDeleteRecordId(id)
+    setDeletePassword('')
+    setDeleteAuthError('')
+    setShowDeleteAuthModal(true)
+  }
+
+  const handleConfirmDelete = async () => {
+    const id = targetDeleteRecordId
+    const input = deletePassword.trim()
+    if (!id) {
+      setShowDeleteAuthModal(false)
+      return
+    }
+    if (!input) {
+      setDeleteAuthError(
+        lt(language, {
+          'zh-CN': '请输入密码进行验证',
+          'en-US': 'Please enter password for verification',
+          'ja-JP': '認証のためパスワードを入力してください',
+          'ko-KR': '검증을 위해 비밀번호를 입력하세요'
+        })
+      )
+      return
+    }
+
     try {
-      await window.api.deleteUnlockRecord(id)
+      setIsVerifyingDeletePassword(true)
+      setDeleteAuthError('')
+
+      const deleted = await window.api.deleteUnlockRecord({ id, password: input })
+      if (!deleted) {
+        setDeleteAuthError(
+          lt(language, {
+            'zh-CN': '密码验证失败或删除失败',
+            'en-US': 'Password verification failed or delete failed',
+            'ja-JP': 'パスワード認証または削除に失敗しました',
+            'ko-KR': '비밀번호 검증 또는 삭제에 실패했습니다'
+          })
+        )
+        return
+      }
+
       setRecords((prev) => prev.filter((r) => r.id !== id))
       if (selectedRecord?.id === id) setSelectedRecord(null)
+      setShowDeleteAuthModal(false)
+      setTargetDeleteRecordId(null)
     } catch (e) {
       alert(
         lt(language, {
@@ -1861,10 +1908,12 @@ function PhotosSection({ language }: { language: AppLanguage }) {
           'ko-KR': '삭제 실패'
         })
       )
+    } finally {
+      setIsVerifyingDeletePassword(false)
     }
   }
 
-  const getUnlockMethodLabel = (method?: 'fixed' | 'totp') => {
+  const getUnlockMethodLabel = (method?: 'fixed' | 'totp' | 'auto') => {
     if (method === 'fixed') {
       return lt(language, {
         'zh-CN': '固定密码',
@@ -1874,6 +1923,14 @@ function PhotosSection({ language }: { language: AppLanguage }) {
       })
     }
     if (method === 'totp') return 'TOTP'
+    if (method === 'auto') {
+      return lt(language, {
+        'zh-CN': '时段结束自动解锁',
+        'en-US': 'Auto Unlock (Slot End)',
+        'ja-JP': '時間帯終了で自動解除',
+        'ko-KR': '시간대 종료 자동 해제'
+      })
+    }
     return lt(language, {
       'zh-CN': '未知方式',
       'en-US': 'Unknown Method',
@@ -2343,6 +2400,96 @@ function PhotosSection({ language }: { language: AppLanguage }) {
         </div>
       )}
 
+      {showDeleteAuthModal && (
+        <div
+          className="fixed inset-0 bg-black/60 flex items-center justify-center z-50"
+          onClick={() => {
+            if (isVerifyingDeletePassword) return
+            setShowDeleteAuthModal(false)
+            setTargetDeleteRecordId(null)
+          }}
+        >
+          <div
+            className="w-[420px] max-w-[calc(100vw-2rem)] bg-white border border-neutral-200"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-6 py-4 border-b border-neutral-200">
+              <h3 className="text-sm font-medium text-neutral-900">
+                {lt(language, {
+                  'zh-CN': '删除记录前验证密码',
+                  'en-US': 'Verify Password Before Deleting',
+                  'ja-JP': '削除前にパスワード確認',
+                  'ko-KR': '삭제 전 비밀번호 확인'
+                })}
+              </h3>
+              <p className="text-xs text-neutral-500 mt-1">
+                {lt(language, {
+                  'zh-CN': '请输入当前解锁密码（固定密码或 TOTP，遵循全局配置）',
+                  'en-US':
+                    'Enter current unlock password (Fixed PIN or TOTP, follows global config)',
+                  'ja-JP': '現在の解除パスワード（固定PINまたはTOTP）を入力してください',
+                  'ko-KR': '현재 잠금 해제 비밀번호(PIN 또는 TOTP)를 입력하세요'
+                })}
+              </p>
+            </div>
+            <div className="p-6 space-y-3">
+              <Input
+                type="password"
+                value={deletePassword}
+                onChange={(value) => {
+                  setDeletePassword(value)
+                  setDeleteAuthError('')
+                }}
+                placeholder={lt(language, {
+                  'zh-CN': '输入固定密码或 TOTP',
+                  'en-US': 'Enter Fixed PIN or TOTP',
+                  'ja-JP': '固定PINまたはTOTPを入力',
+                  'ko-KR': '고정 PIN 또는 TOTP 입력'
+                })}
+              />
+              {deleteAuthError && <p className="text-xs text-red-600">{deleteAuthError}</p>}
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setShowDeleteAuthModal(false)
+                    setTargetDeleteRecordId(null)
+                  }}
+                  disabled={isVerifyingDeletePassword}
+                >
+                  {lt(language, {
+                    'zh-CN': '取消',
+                    'en-US': 'Cancel',
+                    'ja-JP': 'キャンセル',
+                    'ko-KR': '취소'
+                  })}
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => void handleConfirmDelete()}
+                  disabled={isVerifyingDeletePassword}
+                >
+                  {isVerifyingDeletePassword
+                    ? lt(language, {
+                        'zh-CN': '验证中...',
+                        'en-US': 'Verifying...',
+                        'ja-JP': '確認中...',
+                        'ko-KR': '검증 중...'
+                      })
+                    : lt(language, {
+                        'zh-CN': '验证并删除',
+                        'en-US': 'Verify and Delete',
+                        'ja-JP': '確認して削除',
+                        'ko-KR': '검증 후 삭제'
+                      })}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {showClearAuthModal && (
         <div
           className="fixed inset-0 bg-black/60 flex items-center justify-center z-50"
@@ -2652,7 +2799,7 @@ export default function Settings() {
     update: UpdateConfig
   }
 
-  const [activeTab, setActiveTab] = useState<SettingsTab>('schedule')
+  const [activeTab, setActiveTab] = useState<SettingsTab>('about')
   const [isLoading, setIsLoading] = useState(false)
   const [saveSuccess, setSaveSuccess] = useState(false)
   const [savedState, setSavedState] = useState<SavedSettingsState | null>(null)
@@ -2661,6 +2808,22 @@ export default function Settings() {
   const [quitAuthInput, setQuitAuthInput] = useState('')
   const [quitAuthError, setQuitAuthError] = useState('')
   const [isVerifyingQuitAuth, setIsVerifyingQuitAuth] = useState(false)
+  const [isSettingsAccessVerified, setIsSettingsAccessVerified] = useState(false)
+  const [showSettingsAuthModal, setShowSettingsAuthModal] = useState(false)
+  const [settingsAuthInput, setSettingsAuthInput] = useState('')
+  const [settingsAuthError, setSettingsAuthError] = useState('')
+  const [isVerifyingSettingsAuth, setIsVerifyingSettingsAuth] = useState(false)
+  const [pendingProtectedTab, setPendingProtectedTab] = useState<SettingsTab | null>(null)
+
+  const resetSettingsAccessState = useCallback(() => {
+    setIsSettingsAccessVerified(false)
+    setShowSettingsAuthModal(false)
+    setPendingProtectedTab(null)
+    setSettingsAuthInput('')
+    setSettingsAuthError('')
+    setIsVerifyingSettingsAuth(false)
+    setActiveTab('about')
+  }, [])
 
   const [password, setPassword] = useState<PasswordConfig>({
     type: 'fixed',
@@ -2901,12 +3064,19 @@ export default function Settings() {
   useEffect(() => {
     window.api.onSettingsCloseAttempt(() => {
       if (!hasUnsavedRef.current) {
+        resetSettingsAccessState()
         window.api.respondSettingsClose('proceed').catch(console.error)
         return
       }
       setPendingAction({ type: 'close' })
     })
-  }, [])
+  }, [resetSettingsAccessState])
+
+  useEffect(() => {
+    window.api.onSettingsAuthReset(() => {
+      resetSettingsAccessState()
+    })
+  }, [resetSettingsAccessState])
 
   useEffect(() => {
     window.api.onQuitAuthRequest((payload) => {
@@ -2917,10 +3087,73 @@ export default function Settings() {
     })
   }, [])
 
+  const requestSettingsAccess = (nextTab?: SettingsTab) => {
+    setPendingProtectedTab(nextTab ?? null)
+    setSettingsAuthInput('')
+    setSettingsAuthError('')
+    setShowSettingsAuthModal(true)
+  }
+
+  const handleVerifySettingsAccess = async () => {
+    const value = settingsAuthInput.trim()
+    if (!value) {
+      setSettingsAuthError(
+        lt(language, {
+          'zh-CN': '请输入当前密码或 TOTP',
+          'en-US': 'Please enter current PIN or TOTP',
+          'ja-JP': '現在のPINまたはTOTPを入力してください',
+          'ko-KR': '현재 PIN 또는 TOTP를 입력하세요'
+        })
+      )
+      return
+    }
+
+    setIsVerifyingSettingsAuth(true)
+    setSettingsAuthError('')
+    try {
+      const ok = await window.api.verifySettingsPassword(value)
+      if (!ok) {
+        setSettingsAuthError(
+          lt(language, {
+            'zh-CN': '验证失败，请重试',
+            'en-US': 'Verification failed, please retry',
+            'ja-JP': '認証に失敗しました。再試行してください',
+            'ko-KR': '인증에 실패했습니다. 다시 시도하세요'
+          })
+        )
+        return
+      }
+
+      setIsSettingsAccessVerified(true)
+      const nextTab = pendingProtectedTab
+      setShowSettingsAuthModal(false)
+      setPendingProtectedTab(null)
+      if (nextTab) {
+        setActiveTab(nextTab)
+      }
+    } catch (e) {
+      setSettingsAuthError(
+        lt(language, {
+          'zh-CN': '验证失败，请重试',
+          'en-US': 'Verification failed, please retry',
+          'ja-JP': '認証に失敗しました。再試行してください',
+          'ko-KR': '인증에 실패했습니다. 다시 시도하세요'
+        })
+      )
+    } finally {
+      setIsVerifyingSettingsAuth(false)
+    }
+  }
+
   const handleSave = async (): Promise<boolean> => {
+    if (!isSettingsAccessVerified) {
+      requestSettingsAccess()
+      return false
+    }
+
     setIsLoading(true)
     try {
-      await window.api.saveConfig({
+      const saved = await window.api.saveConfig({
         password,
         schedule,
         style,
@@ -2929,6 +3162,11 @@ export default function Settings() {
         startup,
         update
       })
+      if (!saved) {
+        setIsSettingsAccessVerified(false)
+        requestSettingsAccess()
+        return false
+      }
       setSavedState(clone(getCurrentSettingsState()))
       setSaveSuccess(true)
       setTimeout(() => setSaveSuccess(false), 2000)
@@ -2994,6 +3232,12 @@ export default function Settings() {
 
   const handleTabChange = (nextTab: SettingsTab) => {
     if (nextTab === activeTab) return
+
+    if (nextTab !== 'about' && !isSettingsAccessVerified) {
+      requestSettingsAccess(nextTab)
+      return
+    }
+
     if (!hasUnsavedChanges) {
       setActiveTab(nextTab)
       return
@@ -3006,6 +3250,7 @@ export default function Settings() {
     if (pendingAction.type === 'tab') {
       setActiveTab(pendingAction.nextTab)
     } else {
+      resetSettingsAccessState()
       await window.api.respondSettingsClose('proceed')
     }
     setPendingAction(null)
@@ -3394,7 +3639,8 @@ export default function Settings() {
             <select
               value={language}
               onChange={(e) => setLanguage(normalizeLanguage(e.target.value))}
-              className="text-xs px-2 py-1 bg-white border border-neutral-300 text-neutral-700"
+              disabled={!isSettingsAccessVerified}
+              className="text-xs px-2 py-1 bg-white border border-neutral-300 text-neutral-700 disabled:bg-neutral-100 disabled:text-neutral-400"
             >
               {languageOptions.map((option) => (
                 <option key={option.value} value={option.value}>
@@ -3403,20 +3649,33 @@ export default function Settings() {
               ))}
             </select>
           </div>
-          {hasUnsavedChanges ? (
-            <span className="px-2 py-1 text-xs bg-amber-100 text-amber-700">
-              {t(language, 'settings.status.unsaved')}
-            </span>
-          ) : saveSuccess ? (
-            <span className="px-2 py-1 text-xs bg-green-100 text-green-700">
-              {t(language, 'settings.status.saved')}
-            </span>
-          ) : (
-            <span className="px-2 py-1 text-xs bg-neutral-100 text-neutral-600">
-              {t(language, 'settings.status.synced')}
-            </span>
+
+          <span className="text-xs text-neutral-500">
+            {!isSettingsAccessVerified
+              ? lt(language, {
+                  'zh-CN': '未验证（仅“关于”可访问）',
+                  'en-US': 'Not verified (About only)',
+                  'ja-JP': '未認証（Aboutのみ）',
+                  'ko-KR': '미인증(정보만 가능)'
+                })
+              : hasUnsavedChanges
+                ? t(language, 'settings.status.unsaved')
+                : saveSuccess
+                  ? t(language, 'settings.status.saved')
+                  : t(language, 'settings.status.synced')}
+          </span>
+
+          {!isSettingsAccessVerified && (
+            <Button variant="secondary" size="sm" onClick={() => requestSettingsAccess()}>
+              {lt(language, {
+                'zh-CN': '解锁设置',
+                'en-US': 'Unlock Settings',
+                'ja-JP': '設定を解除',
+                'ko-KR': '설정 잠금 해제'
+              })}
+            </Button>
           )}
-          <Button onClick={handleSave} disabled={isLoading} size="sm">
+          <Button onClick={handleSave} disabled={isLoading || !isSettingsAccessVerified} size="sm">
             {isLoading ? (
               <>
                 <div className="w-3 h-3 border border-white/30 border-t-white rounded-full animate-spin mr-2" />
@@ -5801,6 +6060,87 @@ export default function Settings() {
                     'ja-JP': 'クロップを適用',
                     'ko-KR': '자르기 적용'
                   })}
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSettingsAuthModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-[55]">
+          <div className="w-[440px] max-w-[calc(100vw-2rem)] bg-white border border-neutral-200">
+            <div className="px-6 py-4 border-b border-neutral-200">
+              <h3 className="text-sm font-medium text-neutral-900">
+                {lt(language, {
+                  'zh-CN': '访问设置前验证密码',
+                  'en-US': 'Verify Password to Access Settings',
+                  'ja-JP': '設定アクセス前にパスワード確認',
+                  'ko-KR': '설정 접근 전 비밀번호 확인'
+                })}
+              </h3>
+              <p className="text-xs text-neutral-500 mt-1">
+                {lt(language, {
+                  'zh-CN': '未验证前仅可访问“关于”页。请输入当前固定密码或 TOTP。',
+                  'en-US': 'Only About is available before verification. Enter current PIN or TOTP.',
+                  'ja-JP':
+                    '認証前は「About」のみ利用できます。現在の固定PINまたはTOTPを入力してください。',
+                  'ko-KR':
+                    '인증 전에는 정보 탭만 접근할 수 있습니다. 현재 PIN 또는 TOTP를 입력하세요.'
+                })}
+              </p>
+            </div>
+            <div className="p-6 space-y-3">
+              <Input
+                type="password"
+                value={settingsAuthInput}
+                onChange={(value) => {
+                  setSettingsAuthInput(value)
+                  setSettingsAuthError('')
+                }}
+                placeholder={lt(language, {
+                  'zh-CN': '输入固定密码或 TOTP',
+                  'en-US': 'Enter Fixed PIN or TOTP',
+                  'ja-JP': '固定PINまたはTOTPを入力',
+                  'ko-KR': '고정 PIN 또는 TOTP 입력'
+                })}
+              />
+              {settingsAuthError && <p className="text-xs text-red-600">{settingsAuthError}</p>}
+              <div className="flex justify-end gap-2 pt-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    setShowSettingsAuthModal(false)
+                    setPendingProtectedTab(null)
+                  }}
+                  disabled={isVerifyingSettingsAuth}
+                >
+                  {lt(language, {
+                    'zh-CN': '取消',
+                    'en-US': 'Cancel',
+                    'ja-JP': 'キャンセル',
+                    'ko-KR': '취소'
+                  })}
+                </Button>
+                <Button
+                  size="sm"
+                  onClick={() => void handleVerifySettingsAccess()}
+                  disabled={isVerifyingSettingsAuth}
+                >
+                  {isVerifyingSettingsAuth
+                    ? lt(language, {
+                        'zh-CN': '验证中...',
+                        'en-US': 'Verifying...',
+                        'ja-JP': '確認中...',
+                        'ko-KR': '검증 중...'
+                      })
+                    : lt(language, {
+                        'zh-CN': '验证并继续',
+                        'en-US': 'Verify and Continue',
+                        'ja-JP': '確認して続行',
+                        'ko-KR': '검증 후 계속'
+                      })}
                 </Button>
               </div>
             </div>
