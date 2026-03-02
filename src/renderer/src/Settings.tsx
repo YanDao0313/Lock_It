@@ -6082,7 +6082,8 @@ export default function Settings() {
               <p className="text-xs text-neutral-500 mt-1">
                 {lt(language, {
                   'zh-CN': '未验证前仅可访问“关于”页。请输入当前固定密码或 TOTP。',
-                  'en-US': 'Only About is available before verification. Enter current PIN or TOTP.',
+                  'en-US':
+                    'Only About is available before verification. Enter current PIN or TOTP.',
                   'ja-JP':
                     '認証前は「About」のみ利用できます。現在の固定PINまたはTOTPを入力してください。',
                   'ko-KR':
